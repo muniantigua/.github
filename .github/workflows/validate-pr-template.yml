@@ -33,9 +33,12 @@ jobs:
 
           body = os.environ.get("PR_BODY") or ""
 
-          # Remove HTML comments to ignore template placeholders.
+          # Remove HTML comments.
           body = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
 
+          errors = []
+
+          # Extract Markdown sections.
           def get_section(title):
               pattern = (
                   r"^[ \t]*##[ \t]+"
@@ -44,13 +47,16 @@ jobs:
                   + r"([\s\S]*?)"
                   + r"(?=^[ \t]*##[ \t]+|\Z)"
               )
+
               match = re.search(
                   pattern,
                   body,
                   re.MULTILINE | re.IGNORECASE,
               )
-              return match.group(1).strip() if match else ""
 
+              return match.group(1).strip() if match else None
+
+          # Extract Markdown checkboxes.
           def get_checkboxes(section):
               return re.findall(
                   r"^[ \t]*[-*][ \t]+\[([ xX])\][ \t]+(.+?)\s*$",
@@ -58,7 +64,77 @@ jobs:
                   re.MULTILINE,
               )
 
-          errors = []
+          # Remove empty lines and formatting.
+          def clean_content(content):
+              if not content:
+                  return ""
+
+              content = re.sub(
+                  r"^[ \t]*[-*][ \t]+\[[ xX]\].*$",
+                  "",
+                  content,
+                  flags=re.MULTILINE,
+              )
+
+              content = re.sub(
+                  r"^[ \t]*\*\*.*?\*\*[ \t]*$",
+                  "",
+                  content,
+                  flags=re.MULTILINE,
+              )
+
+              content = re.sub(
+                  r"^[ \t]*#{1,6}[ \t]*$",
+                  "",
+                  content,
+                  flags=re.MULTILINE,
+              )
+
+              content = re.sub(
+                  r"^[ \t]*[-*_]{3,}[ \t]*$",
+                  "",
+                  content,
+                  flags=re.MULTILINE,
+              )
+
+              placeholders = [
+                  r"escribe aquí",
+                  r"escriba aquí",
+                  r"describe aquí",
+                  r"describa aquí",
+                  r"completa esta sección",
+                  r"completar esta sección",
+                  r"agrega aquí",
+                  r"agregue aquí",
+                  r"pendiente",
+                  r"por completar",
+                  r"selecciona una opción",
+                  r"seleccione una opción",
+                  r"ejemplo:",
+                  r"example:",
+              ]
+
+              lines = []
+
+              for line in content.splitlines():
+                  value = line.strip()
+
+                  if not value:
+                      continue
+
+                  if any(
+                      re.search(
+                          r"^\s*" + placeholder + r"\s*\.?\s*$",
+                          value,
+                          re.IGNORECASE,
+                      )
+                      for placeholder in placeholders
+                  ):
+                      continue
+
+                  lines.append(value)
+
+              return "\n".join(lines).strip()
 
           # Validate required sections.
           required_sections = [
@@ -68,7 +144,7 @@ jobs:
               "Pruebas realizadas",
               "Checklist del desarrollador",
               "Evidencias",
-              "Observaciones adicionales",
+              "Riesgos e impacto",
               "Referencias",
           ]
 
@@ -78,105 +154,183 @@ jobs:
           }
 
           for title, content in sections.items():
-              if not content:
+              if content is None:
                   errors.append(
                       f"Falta la sección obligatoria: '{title}'."
                   )
 
-          # Validate the change type selection.
-          change_types = get_checkboxes(
-              sections["Tipo de cambio"]
-          )
-
-          if not any(mark.lower() == "x" for mark, _ in change_types):
-              errors.append(
-                  "Selecciona al menos un tipo de cambio."
-              )
-
-          # Validate testing selections.
-          tests_section = sections["Pruebas realizadas"]
-          tests = get_checkboxes(tests_section)
-          selected_tests = [
-              label.strip()
-              for mark, label in tests
-              if mark.lower() == "x"
+          # Validate sections that require actual content.
+          content_sections = [
+              "Descripción",
+              "Cambios realizados",
+              "Resultado de las pruebas:",
           ]
 
-          if not selected_tests:
-              errors.append(
-                  "Selecciona al menos una opción en "
-                  "'Pruebas realizadas'."
-              )
+          for title in content_sections:
+              if title == "Resultado de las pruebas:":
+                  tests_section = sections["Pruebas realizadas"]
 
-          no_tests = any(
-              "no aplica" in label.lower()
-              for label in selected_tests
-          )
+                  if tests_section is None:
+                      continue
 
-          if no_tests:
-              reason_match = re.search(
-                  r"^[ \t]*Motivo:[ \t]*(.+?)[ \t]*$",
-                  tests_section,
-                  re.MULTILINE | re.IGNORECASE,
-              )
-
-              if not reason_match or not reason_match.group(1).strip():
-                  errors.append(
-                      "Si seleccionas 'No aplica', agrega una "
-                      "justificación en una línea con el formato "
-                      "'Motivo: explicación'."
+                  match = re.search(
+                      r"^[ \t]*\*\*Resultado de las pruebas:\*\*[ \t]*\r?$"
+                      r"([\s\S]*)",
+                      tests_section,
+                      re.MULTILINE | re.IGNORECASE,
                   )
 
-          # Do not allow selecting No aplica alongside other tests.
-          if no_tests and len(selected_tests) > 1:
-              errors.append(
-                  "No puedes seleccionar 'No aplica' junto con "
-                  "otras opciones de pruebas."
+                  result = match.group(1).strip() if match else ""
+
+                  if not clean_content(result):
+                      errors.append(
+                          "Debes completar el campo "
+                          "'Resultado de las pruebas'."
+                      )
+
+              elif sections[title] is not None:
+                  if not clean_content(sections[title]):
+                      errors.append(
+                          f"La sección '{title}' no puede estar vacía."
+                      )
+
+          # Validate multiple selection: Change type.
+          if sections["Tipo de cambio"] is not None:
+              change_types = get_checkboxes(
+                  sections["Tipo de cambio"]
               )
 
-          # Validate all developer checklist items.
-          checklist = get_checkboxes(
-              sections["Checklist del desarrollador"]
-          )
+              if not change_types:
+                  errors.append(
+                      "La sección 'Tipo de cambio' debe contener "
+                      "opciones seleccionables."
+                  )
+              elif not any(
+                  mark.lower() == "x"
+                  for mark, _ in change_types
+              ):
+                  errors.append(
+                      "Selecciona al menos una opción en "
+                      "'Tipo de cambio'."
+                  )
 
-          if not checklist:
-              errors.append(
-                  "El checklist del desarrollador debe contener "
-                  "elementos seleccionables."
-              )
-          else:
-              unchecked = [
+          # Validate multiple selection: Tests performed.
+          if sections["Pruebas realizadas"] is not None:
+              tests_section = sections["Pruebas realizadas"]
+              tests = get_checkboxes(tests_section)
+
+              selected_tests = [
                   label.strip()
-                  for mark, label in checklist
-                  if mark.lower() != "x"
+                  for mark, label in tests
+                  if mark.lower() == "x"
               ]
 
-              if unchecked:
+              if not tests:
                   errors.append(
-                      "Debes completar todos los elementos del "
-                      "checklist del desarrollador:"
-                  )
-                  errors.extend(
-                      f"  - {item}" for item in unchecked
+                      "La sección 'Pruebas realizadas' debe contener "
+                      "opciones seleccionables."
                   )
 
-          # Validate the description section.
-          description = sections["Descripción"]
+              elif not selected_tests:
+                  errors.append(
+                      "Selecciona al menos una opción en "
+                      "'Pruebas realizadas'."
+                  )
 
-          if description and not re.search(
-              r"\S",
-              description,
-          ):
-              errors.append(
-                  "Completa la sección 'Descripción'."
+              no_tests = any(
+                  "no aplica" in label.lower()
+                  for label in selected_tests
               )
+
+              if no_tests and len(selected_tests) > 1:
+                  errors.append(
+                      "No puedes seleccionar 'No aplica' junto "
+                      "con otras opciones de pruebas."
+                  )
+
+              if no_tests:
+                  reason = re.search(
+                      r"^[ \t]*Motivo:[ \t]*(.+?)[ \t]*$",
+                      tests_section,
+                      re.MULTILINE | re.IGNORECASE,
+                  )
+
+                  if not reason or not clean_content(
+                      reason.group(1)
+                  ):
+                      errors.append(
+                          "Si seleccionas 'No aplica', debes "
+                          "justificarlo utilizando el formato "
+                          "'Motivo: explicación'."
+                      )
+
+          # Validate developer checklist.
+          if sections["Checklist del desarrollador"] is not None:
+              checklist = get_checkboxes(
+                  sections["Checklist del desarrollador"]
+              )
+
+              if not checklist:
+                  errors.append(
+                      "El checklist del desarrollador no contiene "
+                      "elementos seleccionables."
+                  )
+              else:
+                  unchecked = [
+                      label.strip()
+                      for mark, label in checklist
+                      if mark.lower() != "x"
+                  ]
+
+                  if unchecked:
+                      errors.append(
+                          "Debes completar todos los elementos "
+                          "del checklist del desarrollador:"
+                      )
+
+                      errors.extend(
+                          f"  - {item}"
+                          for item in unchecked
+                      )
+
+          # Validate evidence.
+          if sections["Evidencias"] is not None:
+              if not clean_content(sections["Evidencias"]):
+                  errors.append(
+                      "La sección 'Evidencias' no puede estar vacía. "
+                      "Agrega capturas, logs o indica 'No aplica'."
+                  )
+
+          # Validate risks and impact.
+          if sections["Riesgos e impacto"] is not None:
+              if not clean_content(sections["Riesgos e impacto"]):
+                  errors.append(
+                      "La sección 'Riesgos e impacto' no puede estar "
+                      "vacía. Describe los riesgos o indica 'Ninguno'."
+                  )
+
+          # Validate references.
+          if sections["Referencias"] is not None:
+              references = clean_content(
+                  sections["Referencias"]
+              )
+
+              if not references:
+                  errors.append(
+                      "La sección 'Referencias' no puede estar vacía. "
+                      "Agrega un enlace o indica 'No aplica'."
+                  )
 
           # Report validation results.
           if errors:
-              print("::error::La plantilla del Pull Request "
-                    "no cumple los requisitos.")
+              print(
+                  "::error::La plantilla del Pull Request "
+                  "no cumple los requisitos."
+              )
+
               for error in errors:
                   print(f"- {error}")
+
               sys.exit(1)
 
           print(
