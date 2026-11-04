@@ -1,15 +1,9 @@
 
-name: NPM Audit
+name: Angular NPM Audit
 
 on:
   workflow_call:
     inputs:
-      node-version:
-        description: Node.js version
-        required: false
-        type: string
-        default: '22'
-
       audit-level:
         description: Minimum vulnerability level that fails the workflow
         required: false
@@ -22,12 +16,6 @@ on:
         type: string
         default: '.'
 
-      package-manager:
-        description: Package manager to use
-        required: false
-        type: string
-        default: 'npm'
-
 permissions:
   contents: read
 
@@ -35,7 +23,7 @@ jobs:
   npm-audit:
     name: NPM Security Audit
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     defaults:
       run:
@@ -45,10 +33,33 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
 
+      - name: Detect Node.js version
+        id: node-version
+        run: |
+          NODE_VERSION=""
+
+          if [[ -f .nvmrc ]]; then
+            NODE_VERSION=$(cat .nvmrc | tr -d '[:space:]')
+
+          elif [[ -f .node-version ]]; then
+            NODE_VERSION=$(cat .node-version | tr -d '[:space:]')
+
+          elif [[ -f package.json ]]; then
+            NODE_VERSION=$(node -p "require('./package.json').engines?.node || ''")
+          fi
+
+          if [[ -z "$NODE_VERSION" ]]; then
+            NODE_VERSION=$(node --version | sed 's/^v//')
+            echo "No Node.js version configured. Using runner version."
+          fi
+
+          echo "version=$NODE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "Detected Node.js version: $NODE_VERSION"
+
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: ${{ inputs.node-version }}
+          node-version: ${{ steps.node-version.outputs.version }}
           cache: npm
           cache-dependency-path: ${{ inputs.working-directory }}/package-lock.json
 
@@ -68,21 +79,38 @@ jobs:
         run: npm ci
 
       - name: Run NPM Audit
+        id: audit
+        continue-on-error: true
         run: |
-          echo "Running security audit..."
+          echo "Running NPM security audit..."
           echo "Audit level: ${{ inputs.audit-level }}"
 
           npm audit \
-            --audit-level=${{ inputs.audit-level }} \
-            --json > npm-audit-report.json || AUDIT_EXIT_CODE=$?
+            --audit-level="${{ inputs.audit-level }}" \
+            --json > npm-audit-report.json
 
-          if [[ -n "${AUDIT_EXIT_CODE:-}" ]]; then
-            echo "::error::NPM Audit detected vulnerabilities."
-            cat npm-audit-report.json
-            exit "$AUDIT_EXIT_CODE"
-          fi
+      - name: Display audit summary
+        if: ${{ always() && hashFiles(format('{0}/npm-audit-report.json', inputs.working-directory)) != '' }}
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          node <<'NODE'
+          const fs = require('fs');
 
-          echo "No vulnerabilities found at the configured level."
+          const report = JSON.parse(
+            fs.readFileSync('npm-audit-report.json', 'utf8')
+          );
+
+          const vulnerabilities = report.metadata?.vulnerabilities || {};
+
+          console.log('NPM Audit Summary');
+          console.log('-----------------');
+          console.log(`Info: ${vulnerabilities.info || 0}`);
+          console.log(`Low: ${vulnerabilities.low || 0}`);
+          console.log(`Moderate: ${vulnerabilities.moderate || 0}`);
+          console.log(`High: ${vulnerabilities.high || 0}`);
+          console.log(`Critical: ${vulnerabilities.critical || 0}`);
+          console.log(`Total: ${vulnerabilities.total || 0}`);
+          NODE
 
       - name: Upload audit report
         if: ${{ always() && hashFiles(format('{0}/npm-audit-report.json', inputs.working-directory)) != '' }}
@@ -91,3 +119,16 @@ jobs:
           name: npm-audit-report
           path: ${{ inputs.working-directory }}/npm-audit-report.json
           retention-days: 15
+          if-no-files-found: ignore
+
+      - name: Validate audit results
+        if: ${{ always() }}
+        env:
+          AUDIT_RESULT: ${{ steps.audit.outcome }}
+        run: |
+          if [[ "$AUDIT_RESULT" != "success" ]]; then
+            echo "::error::NPM Audit detected vulnerabilities or could not complete."
+            exit 1
+          fi
+
+          echo "NPM security audit completed successfully."
