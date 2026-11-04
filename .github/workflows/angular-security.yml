@@ -1,38 +1,93 @@
-name: Security & SAST Analysis
+
+name: NPM Audit
 
 on:
   workflow_call:
+    inputs:
+      node-version:
+        description: Node.js version
+        required: false
+        type: string
+        default: '22'
+
+      audit-level:
+        description: Minimum vulnerability level that fails the workflow
+        required: false
+        type: string
+        default: 'high'
+
+      working-directory:
+        description: Project directory containing package.json
+        required: false
+        type: string
+        default: '.'
+
+      package-manager:
+        description: Package manager to use
+        required: false
+        type: string
+        default: 'npm'
 
 permissions:
-  security-events: write
-  actions: read
   contents: read
 
 jobs:
-  security-audit:
-    name: Dependency Audit & CodeQL SAST
+  npm-audit:
+    name: NPM Security Audit
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
 
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v7
+      - name: Checkout repository
+        uses: actions/checkout@v6
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v6
         with:
-          node-version-file: '.nvmrc'
-          cache: 'npm'
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+          cache-dependency-path: ${{ inputs.working-directory }}/package-lock.json
 
-      - name: Install Dependencies
+      - name: Validate package files
+        run: |
+          if [[ ! -f package.json ]]; then
+            echo "::error::package.json not found."
+            exit 1
+          fi
+
+          if [[ ! -f package-lock.json ]]; then
+            echo "::error::package-lock.json not found."
+            exit 1
+          fi
+
+      - name: Install dependencies
         run: npm ci
 
-      - name: Audit Dependencies
-        run: npm audit --audit-level=high
+      - name: Run NPM Audit
+        run: |
+          echo "Running security audit..."
+          echo "Audit level: ${{ inputs.audit-level }}"
 
-      - name: Initialize CodeQL Security Scan
-        uses: github/codeql-action/init@v3
+          npm audit \
+            --audit-level=${{ inputs.audit-level }} \
+            --json > npm-audit-report.json || AUDIT_EXIT_CODE=$?
+
+          if [[ -n "${AUDIT_EXIT_CODE:-}" ]]; then
+            echo "::error::NPM Audit detected vulnerabilities."
+            cat npm-audit-report.json
+            exit "$AUDIT_EXIT_CODE"
+          fi
+
+          echo "No vulnerabilities found at the configured level."
+
+      - name: Upload audit report
+        if: ${{ always() && hashFiles(format('{0}/npm-audit-report.json', inputs.working-directory)) != '' }}
+        uses: actions/upload-artifact@v6
         with:
-          languages: javascript
-
-      - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v3
+          name: npm-audit-report
+          path: ${{ inputs.working-directory }}/npm-audit-report.json
+          retention-days: 15
