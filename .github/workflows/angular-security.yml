@@ -1,0 +1,38 @@
+name: Security & SAST Analysis
+
+on:
+  workflow_call:
+
+permissions:
+  security-events: write
+  actions: read
+  contents: read
+
+jobs:
+  security-audit:
+    name: Dependency Audit & CodeQL SAST
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Audit Dependencies
+        run: npm audit --audit-level=high
+
+      - name: Initialize CodeQL Security Scan
+        uses: github/codeql-action/init@v3
+        with:
+          languages: javascript
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
